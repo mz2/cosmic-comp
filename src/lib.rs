@@ -43,6 +43,7 @@ pub mod dbus;
 pub mod debug;
 pub mod hooks;
 pub mod input;
+pub mod input_capture;
 pub mod libei;
 mod logger;
 pub mod session;

@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use calloop::{InsertError, LoopHandle, stream::StreamSource};
 use cosmic_comp_config::output::comp::OutputState;
 use std::{
-    cell::{RefCell, RefMut},
+    cell::{Ref, RefCell, RefMut},
     collections::HashMap,
     rc::Rc,
     sync::{Arc, Mutex},
@@ -22,36 +22,6 @@ pub mod logind;
 mod name_owners;
 mod power;
 
-/// Initialize the InputCapture D-Bus service and wire its event channel into
-/// the compositor event loop. Returns the shared state on success.
-pub fn init_input_capture(
-    evlh: &LoopHandle<'static, State>,
-) -> Option<Arc<Mutex<input_capture::InputCaptureState>>> {
-    match input_capture::init() {
-        Ok((rx, ic_state)) => {
-            match evlh.insert_source(rx, |event, _, state| match event {
-                calloop::channel::Event::Msg(ic_event) => {
-                    state.handle_input_capture_event(ic_event);
-                }
-                calloop::channel::Event::Closed => (),
-            }) {
-                Ok(_token) => Some(ic_state),
-                Err(err) => {
-                    tracing::warn!(
-                        ?err,
-                        "Failed to add input capture channel to event_loop"
-                    );
-                    None
-                }
-            }
-        }
-        Err(err) => {
-            tracing::warn!(?err, "Failed to initialize InputCapture D-Bus service");
-            None
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct DBusState(Rc<DBusStateInner>);
 
@@ -64,6 +34,8 @@ struct DBusStateInner {
     a11y_keyboard_monitor: RefCell<Option<a11y_keyboard_monitor::A11yKeyboardMonitorState>>,
     ei_state: RefCell<Option<ei::EiState>>,
     ei_sender: Arc<Mutex<Option<calloop::channel::Sender<crate::libei::EiRequest>>>>,
+    input_capture: RefCell<Option<input_capture::InputCaptureState>>,
+    input_capture_requests: calloop::channel::Sender<input_capture::Request>,
 }
 
 impl DBusState {
@@ -71,6 +43,13 @@ impl DBusState {
         let (source, executor) = calloop::futures::executor().unwrap();
         let session_conn = futures_executor::block_on(zbus::Connection::session());
         let system_conn = futures_executor::block_on(zbus::Connection::system());
+        let (input_capture_requests, input_capture_channel) = calloop::channel::channel();
+        evlh.insert_source(input_capture_channel, |event, _, state| {
+            if let calloop::channel::Event::Msg(request) = event {
+                state.handle_input_capture_request(request);
+            }
+        })
+        .unwrap();
         let state = Self(Rc::new(DBusStateInner {
             evlh: evlh.clone(),
             executor,
@@ -79,6 +58,8 @@ impl DBusState {
             a11y_keyboard_monitor: RefCell::new(None),
             ei_state: RefCell::new(None),
             ei_sender: Arc::new(Mutex::new(None)),
+            input_capture: RefCell::new(None),
+            input_capture_requests,
         }));
         evlh.insert_source(source, |_, _, _| {}).unwrap();
         let state_clone = state.clone();
@@ -104,6 +85,10 @@ impl DBusState {
 
     pub fn ei_state(&self) -> Option<RefMut<'_, ei::EiState>> {
         RefMut::filter_map(self.0.ei_state.borrow_mut(), |x| x.as_mut()).ok()
+    }
+
+    pub fn input_capture(&self) -> Option<Ref<'_, input_capture::InputCaptureState>> {
+        Ref::filter_map(self.0.input_capture.borrow(), |x| x.as_ref()).ok()
     }
 
     pub fn set_ei_sender(&self, sender: calloop::channel::Sender<crate::libei::EiRequest>) {
@@ -138,6 +123,14 @@ async fn init_session(state: &DBusState) -> zbus::Result<()> {
     )
     .await?;
     *state.0.ei_state.borrow_mut() = Some(ei_state);
+    let input_capture_state = input_capture::InputCaptureState::new(
+        conn,
+        &name_owners,
+        state.0.input_capture_requests.clone(),
+        &state.0.executor,
+    )
+    .await?;
+    *state.0.input_capture.borrow_mut() = Some(input_capture_state);
     Ok(())
 }
 

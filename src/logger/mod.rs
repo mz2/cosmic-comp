@@ -28,9 +28,7 @@ pub fn init_logger() -> Result<()> {
         .add_directive(Directive::from_str("cosmic_text=error").unwrap())
         .add_directive(Directive::from_str("calloop=error").unwrap())
         .add_directive(Directive::from_str(&format!("smithay={level}")).unwrap())
-        .add_directive(Directive::from_str(&format!("cosmic_comp={level}")).unwrap())
-        // Always log InputCapture D-Bus interface at info level
-        .add_directive(Directive::from_str("cosmic_comp::dbus::input_capture=info").unwrap());
+        .add_directive(Directive::from_str(&format!("cosmic_comp={level}")).unwrap());
 
     let fmt_layer = fmt::layer().compact();
 
